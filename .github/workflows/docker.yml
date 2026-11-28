@@ -3,6 +3,10 @@ name: Docker images
 on:
   workflow_dispatch:
   push:
+    branches:
+      - master
+    paths:
+      - .github/workflows/docker.yml
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
 
@@ -15,11 +19,57 @@ defaults:
 
 env:
   LOCAL_IMAGE: ruvoice-onnx:int8
+  PLATFORM_CHECK: '[.manifests[].platform | "\(.os)/\(.architecture)"] | sort == ["linux/amd64", "linux/arm64"]'
 
 jobs:
+  resolve:
+    name: Resolve source revision
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      revision: ${{ steps.source.outputs.revision }}
+      release_tag: ${{ steps.source.outputs.release_tag }}
+      image_ready: ${{ steps.source.outputs.image_ready }}
+    steps:
+      - name: Select commit and release tag
+        id: source
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          revision="$GITHUB_SHA"
+          release_tag=''
+          image_ready=false
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag ]]; then
+            release_tag="$GITHUB_REF_NAME"
+          elif [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            remote="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+            release_tag=$(git ls-remote --refs --sort=-version:refname "$remote" 'refs/tags/v*' |
+              sed -nE 's@^[^[:space:]]+[[:space:]]+refs/tags/(v[0-9]+\.[0-9]+\.[0-9]+)$@\1@p' |
+              sed -n '1p')
+            revision=''
+            if [[ -n "$release_tag" ]]; then
+              tag_ref="refs/tags/$release_tag"
+              revision=$(git ls-remote --exit-code --sort=refname "$remote" "$tag_ref" "$tag_ref^{}" |
+                tail -n 1 | cut -f 1)
+              image="ghcr.io/${GITHUB_REPOSITORY,,}:$release_tag"
+              printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+              if docker buildx imagetools inspect --raw "$image" | jq -e "$PLATFORM_CHECK"; then
+                revision=''
+                image_ready=true
+              fi
+            fi
+          fi
+          printf 'revision=%s\nrelease_tag=%s\nimage_ready=%s\n' \
+            "$revision" "$release_tag" "$image_ready" >> "$GITHUB_OUTPUT"
+
   build:
     name: Build and test (${{ matrix.arch }})
-    if: ${{ !github.event.deleted }}
+    needs: resolve
+    if: needs.resolve.outputs.revision != ''
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     strategy:
@@ -35,6 +85,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ needs.resolve.outputs.revision }}
           persist-credentials: false
         env:
           GIT_LFS_SKIP_SMUDGE: '1'
@@ -77,14 +128,14 @@ jobs:
 
   publish:
     name: Publish multi-platform image
-    if: github.event_name == 'push'
-    needs: build
+    if: needs.resolve.outputs.release_tag != ''
+    needs: [resolve, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       packages: write
     concurrency:
-      group: publish-docker-${{ github.ref }}
+      group: publish-docker-${{ needs.resolve.outputs.release_tag }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -94,9 +145,10 @@ jobs:
       - name: Push images and publish version tag
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.release_tag }}
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
-          version="$image:$GITHUB_REF_NAME"
+          version="$image:$RELEASE_TAG"
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
 
           for arch in amd64 arm64; do
@@ -108,5 +160,29 @@ jobs:
           done
 
           docker buildx imagetools create --tag "$version" "$version-amd64" "$version-arm64"
-          docker buildx imagetools inspect --raw "$version" |
-            jq -e '[.manifests[].platform | "\(.os)/\(.architecture)"] | sort == ["linux/amd64", "linux/arm64"]'
+          docker buildx imagetools inspect --raw "$version" | jq -e "$PLATFORM_CHECK"
+
+  release:
+    name: Publish GitHub Release
+    needs: [resolve, publish]
+    if: ${{ !cancelled() && (needs.publish.result == 'success' || needs.resolve.outputs.image_ready == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    concurrency:
+      group: github-release-${{ needs.resolve.outputs.release_tag }}
+    steps:
+      - name: Create release for the published image
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.release_tag }}
+        run: |
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json tagName; then
+            exit 0
+          fi
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:$RELEASE_TAG"
+          notes=$(printf '%s\n\n%s\n' 'Docker image for Linux amd64 and arm64.' \
+            "Pull it with \`docker pull $image\`.")
+          gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "RuVoice TTS ONNX $RELEASE_TAG" --generate-notes --notes "$notes"
