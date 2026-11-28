@@ -6,6 +6,12 @@ Offline Russian text-to-speech for Linux. RuVoice TTS ONNX pairs a Rust text fro
 
 ```sh
 printf '%s\n' 'Привет, мир!' |
+  docker run --rm -i --network none --user "$(id -u):$(id -g)" \
+    -v "$PWD:/out" ghcr.io/aleandforcode/ruvoice-tts-onnx:v1.1.3 --output /out/hello.wav
+```
+
+```sh
+printf '%s\n' 'Привет, мир!' |
   nix run git+https://github.com/AleAndForCode/ruvoice-tts-onnx.git -- --output hello.wav
 ```
 
