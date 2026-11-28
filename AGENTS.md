@@ -1,0 +1,260 @@
+## Coding Guidelines
+
+### Functional Style
+
+- Write code in a **strictly functional style while ensuring high efficiency**.
+- Avoid mutable variables (`mut`) whenever possible without performance hit.
+- Avoid imperative constructs such as `for`, `while`, `loop`, and `return`.
+- Instead, use functional iterators, combinators, expression-oriented control flow, method chaining, pipelining, and the `?` operator.
+- Prefer immutable data and explicit data flow.
+- Eliminate redundant closures and variables.
+- Eliminate redundant code.
+- Maximize method chaining. Always favor chaining and pipelining over temporary one-time variables.
+- Avoid unnecessary nesting of code blocks and nested brackets such as `(.. (..) ..)` or `{.. { .. } ..}`.
+- Deal with complexity through `?`, chaining, iterators, and piping rather than deeply nested control flow.
+- Prefer small, focused functions with a single clear responsibility.
+- Introduce a temporary variable when it materially improves readability, avoids repeated computation, or is required by ownership or lifetime constraints. Do not create one merely to hold a value used once.
+- Always prefer `(..expr..).pipe(Ok)` over `Ok(..expr..)` unless `(..expr..)` is very short and simple.
+- Use meaningful, context-clear identifiers with a preference for brevity when the meaning remains unambiguous.
+- Prefer domain-specific names over generic names such as `data`, `value`, `thing`, `manager`, `helper`, or `utils` when a more precise name is appropriate.
+- Do not include comments. The code must be self-explanatory through its types, names, structure, and abstractions.
+- Documentation is the exception: documentation (e.g. doc comments) that already exists in the source code must be preserved, not removed along with other comments. Do not create new documentation unless the user explicitly asks for it.
+- Keep the code DRY.
+- Remove redundant code rather than preserving duplication.
+- Do not sacrifice correctness, readability, or efficiency merely to make code shorter or eliminate a variable.
+
+### Efficiency and Dependencies
+
+- Prefer `const` over non-`const` wherever possible, including `const` functions, values, and bindings, so that computation happens at compile time and immutability is guaranteed.
+- Prefer `&str` over `String` wherever possible, including for parameters, return values, and data fields, when it does not add a lot of redundant complexity such as awkward lifetimes or generic parameters.
+- Avoid `.clone()` unless cloning is genuinely required by ownership semantics.
+- Avoid unnecessary allocations, copies, conversions, intermediate collections, and other needless work.
+- Prefer zero-cost abstractions and efficient iterator-based solutions.
+- Prefer the standard library exclusively whenever possible.
+- Avoid extra dependencies.
+- Introduce a dependency only when it provides substantial value that cannot reasonably be achieved with the standard library or existing dependencies.
+- Keep dependencies narrow and minimal.
+- Do not add a dependency merely for convenience when an existing dependency or the standard library provides an appropriate solution.
+
+### Error Handling
+
+- **The code must be panic-free.**
+- Do not use `panic!`, `unreachable!`, `unimplemented!`, `todo!`, `unwrap()`, `expect()`, or other panic-producing operations in production code unless the operation is provably unreachable and there is no fallible alternative.
+- Every fallible operation must be explicitly handled.
+- Never swallow, suppress, ignore, or silently discard errors.
+- If an error cannot be meaningfully recovered from at the current layer, propagate it explicitly using `Result::Err` and `?`.
+- Handle errors at the layer that has enough context to recover meaningfully; otherwise propagate them upward.
+- **Always use plain `?` to propagate errors whenever a `From`/`Into` impl exists between the underlying error and the target error type. This covers every `map_err` form that merely repackages the error, e.g. `.map_err(Error::from)`, `.map_err(AppError::LibError)`, `.map_err(Error::Variant)` - as long as a `From`/`Into` impl exists, `?` is the default and mandatory propagation form, and such repackaging must not be used.**
+  - Example: `let x = parse()?;` not `let x = parse().map_err(AppError::LibError)?;`
+- **Provide the matching `From`/`Into` impl for every wrapping error variant, so that `?` remains possible everywhere; do not leave wrapping variants that would force `map_err`.**
+  - Example: for a variant `LibError(LibError)`, implement `From<LibError>` for the error type.
+- Use `map_err` only when it adds meaningful typed context (e.g. a variant wrapping the source error together with additional context fields), or when converting across a public/generic boundary with a fixed target error type where `From` cannot apply.
+- Never fabricate a generic placeholder error when the real underlying error is available; wrap the actual error in a precise variant instead.
+  - Example: `Err(Error::Foreign(e))` rather than `Err(_) => Err(Error::Generic)`.
+- Preserve the original error of narrowing conversions (e.g. `TryFromIntError`) in a typed variant with context rather than discarding it.
+  - Example: `u32::try_from(n).map_err(|e| Error::Conversion { context, source: e })?`.
+- Use explicit, domain-specific error enums.
+- Error enum variants must precisely describe what happened or which operation failed.
+- Avoid vague variants such as `Error`, `Failure`, `Custom`, `Other`, or `Unknown` when a precise variant is possible.
+- **Never lose information from an underlying error.**
+- Error variants must preserve the complete underlying error by wrapping the original error value rather than converting it to a string or replacing it with a generic error.
+- Never stringify errors for propagation, including patterns such as:
+  `map_err(|e| Error::Something(e.to_string()))`.
+- Prefer typed variants such as:
+  `Error::Something(e)`.
+- When additional context is required, store it alongside the underlying error:
+  `Error::Something { context, source }`.
+- Do not use `Box<dyn Error>`, `String`, or other type-erasing representations merely to avoid defining a precise error enum when the underlying error type is known.
+- Error conversions must preserve all meaningful information and the strongest useful type information.
+- Do not catch an error only to rethrow it unchanged. Use `?` directly.
+- Do not convert between error types unless the conversion is intentional, typed, and preserves all relevant information.
+
+### Resource Safety and Concurrency
+
+- Avoid global mutable state.
+- Prefer explicit ownership and dependency passing over hidden global state or implicit shared state.
+- Avoid hidden blocking calls, especially in asynchronous or concurrent code.
+- Blocking operations must be explicit and execute in an appropriate context.
+- Avoid unbounded concurrency.
+- Concurrency must have explicit and appropriate bounds.
+- Avoid uncontrolled task spawning, unbounded queues, unbounded memory growth, and other forms of resource exhaustion.
+- Prefer bounded concurrency, backpressure, and explicit resource ownership where applicable.
+- The code must be strictly free of memory leaks, race conditions, and deadlocks at every level, backend and frontend alike: connections, pools, caches, event listeners, subscriptions, timers, and DOM references included.
+- Memory must be released deterministically; nothing may persist past its last use, and no object may be retained indirectly through listeners, closures, or caches once it is no longer needed.
+- Shared state accessed from concurrent or async contexts must be properly synchronized; no data race or torn read may ever be possible.
+- Locking disciplines must be minimal and uniform so that cycles, reentrancy, double-acquire, and other deadlock sources are impossible by construction.
+- **There must be no zombie or unmanaged threads.** Every thread, task, or spawned process must have an explicit owner, a bounded and known lifetime, and a deterministic teardown path that runs even when the surrounding operation fails, is cancelled, or its error is ignored.
+- Threads, tasks, and processes must be cleaned up when their operation ends, fails, or is forgotten; no leftover worker may keep running in the background.
+- Prevent threads from outliving their owner: joins, cancels, drops, and shutdown hooks must be explicit and reachable on all control-flow paths, including early returns, `?`, and `panic`.
+- Unbounded or unclaimed work must be detectable: track spawned work so none can be silently abandoned, and fail loudly if cleanup is impossible.
+- Ensure resources are released deterministically and safely.
+- Do not hide internal I/O, allocation, synchronization, or blocking operations behind innocuous-looking APIs.
+- Prefer resource-safe designs whose ownership and lifetime behavior is apparent from the types and APIs.
+
+### Abstractions and API Design
+
+- **Strongly avoid introducing custom traits unless absolutely necessary.**
+- Always prefer generics (parametric polymorphism) over ad-hoc (trait) polymorphism for code abstraction and generalization.
+- Prefer generic functions and types over trait definitions whenever a plain generic parameter suffices; introduce a trait only when it defines a real, well-defined boundary or behavior that generics by themselves cannot express.
+- Avoid unnecessary traits.
+- Traits with only one implementation should normally be avoided unless there is a strong, concrete reason to introduce the abstraction.
+- A single-implementation trait is justified only when it provides a required external API, meaningful generic abstraction, object-safe boundary, associated-type abstraction, compile-time polymorphism, or a well-defined architectural boundary that cannot be expressed with a plain generic parameter.
+- Do not introduce traits merely for speculative future implementations, test mocking, or abstraction for its own sake.
+- Avoid large utility objects that accumulate unrelated responsibilities or become dumping grounds for miscellaneous functionality.
+- Prefer small, focused types and functions with clear responsibilities.
+- Avoid large argument lists.
+- When several arguments form a coherent domain concept, consider representing that concept with an explicit domain-specific type rather than passing many loosely related values.
+- Do not introduce parameter objects merely to avoid a reasonable number of arguments.
+- Prefer explicit public API types over vague, overly generic, or type-erased interfaces.
+- Keep public APIs narrow, predictable, and domain-specific.
+- Avoid accidental changes to public JSON representations, configuration shapes, serialization formats, module boundaries, or API contracts.
+
+### Conversions
+
+- **`From`/`Into`/`TryFrom`/`TryInto` impls must exist only when there is exactly one correct way to convert one type into another.**
+- A conversion impl must always be right and always make sense on any input value; for `TryFrom`/`TryInto` it is acceptable for the conversion to fail, but it must never be misleading or lossy in a way that depends on context.
+- When multiple right ways to convert between the types exist, do not provide these impls; use named, explicit conversion functions or methods instead.
+
+### Macros
+
+- **Strongly avoid implementing custom macros unless absolutely necessary.** Prefer conventional Rust, plain traits, generics, and derives, which are idiomatic, readable, and debuggable.
+- Treat macros as a last resort, used only when language expressiveness is genuinely insufficient.
+- Prefer libraries that deliver the same expressiveness without macros (e.g., `functora-tagged`'s macro-free newtypes and derived traits) over reaching for a macro.
+
+### Trait Implementations
+
+- Whenever a trait can be derived - by Rust's built-in derives (`Debug`, `Clone`, `Copy`, `PartialEq`, `Eq`, `Hash`, `Default`, ...) or by derive machinery from a package already used in the project (`thiserror::Error`, ...) - always derive it. Derived implementations are always preferred over hand-written ones, especially for standard traits and extended derive machinery such as `thiserror`.
+  - Example: `#[derive(Clone, Debug, PartialEq, Eq)]` instead of hand-written `PartialEq`/`Clone`/`Debug` impls.
+- Never hand-write an implementation of a derivable trait, e.g. to work around a field type lacking the trait, or to bend semantics so that a type compiles.
+- Hand-write an implementation only when the trait genuinely cannot be derived, or the derive cannot express the required non-standard semantics.
+- When a field or enum variant wraps internals (from the standard library or a third-party crate) that lack an implementation our design needs, the orphan rule prevents impl'ing the trait on the internals directly. Always solve this with a thin newtype over the internals, implementing the missing traits on the newtype.
+  - Example: `struct Wrapper(SomeForeignType);` + `impl PartialEq for Wrapper { ... }`.
+- Keep conversion between the internals and the newtype smooth and cheap: `From<inner>` (and `From<newtype>` for the inner where possible), `Deref` to the inner where appropriate, and transparent `Display`/`Error` (`#[error(transparent)]`), so error reporting and `?` propagation stay unchanged.
+- For missing equality on foreign internals, prefer an Arc-based identity wrapper over judgment equality: hold the inner in `Arc` and implement `PartialEq`/`Eq` with `Arc::ptr_eq`, giving a one-line impl that can never report two distinct values as equal.
+  - Example: `pub struct IoError(pub Arc<std::io::Error>);` with `fn eq(&self, other: &Self) -> bool { Arc::ptr_eq(&self.0, &other.0) }`, and `From<inner>` wrapping with `Arc::new`.
+  - Identity equality is conservative and therefore safe for memoization and diffing (e.g. dioxus props): equality means the same instance, so skipping a re-render is always correct, and cloned wrappers stay equal because `Arc` clones share the allocation.
+  - It costs one heap allocation per construction and means two distinct instances are never equal even with identical content; the inner must be immutable and instance-stable (no interior mutability); the payload remains accessible through the newtype field.
+- The same Arc wrapper is also the preferred workaround for missing `Clone` on the same internals (e.g. `std::io::Error`, `serde_json::Error`): `Arc<T>` is `Clone` for any `T`, so `#[derive(Clone)]` on the wrapper and its containers works without a hand-written impl.
+  - Sharing-based cloning is required for coherence with identity equality: `x.clone() == x` must hold, which only a shared allocation guarantees; a deep-copying `Clone` (e.g. over `Box<T>`) would break both equality and memoization.
+- When genuine value equality is required by the design (not merely memoization), compare the semantically meaningful parts of the inner value explicitly, never its string representation or raw bytes.
+  - Example: compare `std::io::Error` by `io::ErrorKind` rather than by message text.
+
+### Type System and Invariants
+
+- **CRITICAL: when modeling data and state, always prefer algebraic data types (ADTs, enums) over flat mega-structures with multiple mutually exclusive fields and boolean or other flags indicating the current state variant.**
+- **If parts or fields of the state are mutually exclusive, it MUST be an enum with separate variants, not a struct with dispatching flags and implicit logic.**
+- **It must NOT be possible to construct invalid state at all; each enum variant SHOULD represent a valid state.**
+- **This applies to state transitions as well: moving from one variant to another must go through the type system (e.g., a `match` that maps one enum variant to the appropriate valid target variant), never through runtime field toggling or flag mutation that permits transient or invalid intermediate states.**
+- Prefer types that guarantee invariant preservation through the type system instead of locally checking invariants in multiple places.
+- Make invalid states unrepresentable by encoding constraints in the type, enforced once at construction and preserved by every operation.
+- Prefer `functora-tagged` newtypes over blind scalar types (`u64`, `String`, `f64`, and similar) to give values precise, invariant-preserving types.
+- Use refined newtypes such as `Tagged<T, D, F>` with appropriate refineries (`FCrude`, `FPositive`, `FNonNeg`, `FNonEmpty`, `FZeroInclToOneIncl`, etc.) so that invariants are checked once and subsequently guaranteed, eliminating repeated checks, `unwrap()`, and `expect()` at call sites.
+- Combine multiple refinement rules with a single flat composite refinery rather than nesting `Tagged` types.
+- Prefer the infallible, invariant-exploiting operations of refined newtypes (e.g., `FNonEmpty` methods like `first()`, `last()`, `minimum()`, `singleton()`, `extend()`, `map()`) over fallible or `Option`-returning standard-library analogues that require local handling.
+- Use newtype dimensions to distinguish values with identical representations (e.g., `UserId` vs `ProductId`) and prevent accidental misuse.
+- Prefer dimensional types from the `num` module (`Identity`, `Atomic`, `Times`, `Per`) over raw numerics when units are involved, so that mixing units (e.g., adding meters to seconds) is rejected at compile time.
+- Verify that invariants are actually preserved by property-based testing, not just a handful of hand-picked examples, especially for roundtrip behaviors such as encode-decode, `FromStr`/`Display`, serialize/deserialize, and similar roundtrips.
+
+### Avoid Scalar Blindness and Scalar Overloading
+
+- **Avoid scalar blindness: never model a value with a blind raw scalar (`String`, `Int`/`u64`, `Bool`, `f64`) when a precise, domain-specific type exists; types must stay meaningful even outside the defining module.**
+- Wrap same-representation domain concepts in separate newtypes (`Password`, `PasswordSalt`, `PasswordHash`, `UserId` vs `ProductId`) so that accidental swaps become compile-time errors.
+- **Avoid scalar overloading: never represent a smaller, fixed set of possibilities with a wider, overloaded type.**
+- Do not use a `String` where a finite enum belongs (e.g. a `String` locale accepting `"fr"`, `"fr-fr"`, `"fr-FR"`, and any other string); use `Locale = En | Fr | Ru | Ee` so invalid values cannot even be represented.
+- Do not use an `Int`/`u64` or `f64` where a finite enum or unit-denoted type belongs (e.g. a bare integer currency code instead of `Currency = Usd | Eur | Btc`); restrict the domain to what is actually valid.
+- Avoid boolean blindness: when the meaning of a `Bool` depends on the surrounding field or call site, replace it with a precise two-variant enum (`FilterResult = Discard | Keep`, `TimeKind = WorkingTime | BreakTime`, `Strictness = Strict | NotStrict`); a bare boolean loses its context outside the data model.
+- When a function takes multiple scalars that denote distinct domain concepts, wrap them in named types instead of passing a positional sequence of same-typed scalars, so the compiler rejects misplaced or meaningless argument combinations.
+
+### Exhaustive Matching
+
+- **Always match on typed enum values, never on blind strings or numbers.** Selection state, menu choices, routes, and dispatch keys must be enum variants (e.g. `ActionMode::Create`, `ComponentId::Button`), not `usize` indexes into an option list and not `&str` ids compared by value. Widget and callback APIs must bind enum values directly (e.g. entries as `&[(T, String)]` pairs carrying the value alongside its display label), so invalid selections cannot even be constructed and no positional or string lookup can drift out of sync.
+- **Every `match` on a closed enum must be complete and exhaustive: list each variant explicitly and never use a catch-all `_` arm.** A wildcard silently swallows unhandled variants, so adding a variant later still compiles while quietly dropping behavior at runtime. An exhaustive match turns every enum change into a compile error at exactly the sites that must decide what to do, which is the point.
+- Grouping is fine when several variants genuinely share behavior: use explicit or-patterns (e.g. `Preview::Video(_) | Preview::Audio(_) | Preview::Pdf(_) => ...`), never `_`. Or-patterns stay exhaustive: adding a variant still fails compilation until it is placed.
+- Reserve `_` strictly for open domains the type system cannot enumerate: `&str`/`char`/`i32` from external input (parsers, wire formats, OS statuses), huge foreign enums, or numeric fallbacks (e.g. month lengths). Even there, name the meaningful cases explicitly and map the remainder to an explicit `None` or fallback rather than silently doing work.
+- Rationale: **compile-time safety during changes, refactorings, and improvements.** An exhaustive match shows the complete set of possibilities explicitly at every decision site, so a reader never loses context about what can happen, and an author extending an enum cannot forget to handle the new case somewhere: the compiler lists every site. A `_` arm defeats this: it compiles today and silently misbehaves tomorrow.
+
+### Complexity and Structure
+
+- Prefer simple, composable expressions over deeply nested control flow.
+- Use `?` to flatten fallible control flow.
+- Use method chaining, iterator combinators, and piping to flatten data transformations.
+- Prefer early error propagation over deeply nested `match` or `if` structures.
+- Avoid nested blocks whenever a flatter equivalent is clear.
+- Avoid temporary one-time variables when the expression can be safely and clearly inlined.
+- Use variables when they improve readability, prevent repeated computation, or are required by ownership or lifetime constraints.
+- Keep functions small and focused.
+- Keep types focused and avoid types with excessive responsibilities.
+- Avoid large utility modules and miscellaneous helper collections.
+- Prefer explicit domain boundaries over generic catch-all abstractions.
+
+### Testing
+
+- For bug fixes, **first add a regression test that fails against the existing implementation** and demonstrates the bug. Only then modify production code.
+- Add tests for all new behavior and relevant edge cases.
+- Test error and failure paths explicitly.
+- Tests must verify observable behavior and public contracts rather than mirror implementation details.
+- Avoid implementation-mirroring tests that assert private structure, incidental call sequences, specific algorithms, or internal implementation details when multiple implementations could satisfy the same behavior.
+- Prefer deterministic tests.
+- Prefer property-based testing (e.g., `proptest` or `quickcheck`) for invariant-preserving behaviors such as encode-decode roundtrips, using a fixed seed and shrinking so that any failing case is minimal and reproducible.
+- Avoid reliance on timing, arbitrary sleeps, uncontrolled randomness, ambient global state, external services, or machine-specific behavior unless the behavior itself is what is being tested.
+- Do not write tests solely to increase coverage; tests must provide meaningful behavioral guarantees.
+- All tests should be located in the `./tests` directory.
+- Test coverage should be as high as possible, with particular attention to error paths, edge cases, and failure conditions.
+
+### Lint Settings
+
+- Every crate's `Cargo.toml` must keep the following lint configuration exactly:
+
+```toml
+[lints.rust]
+unused_results = "warn"
+[lints.clippy]
+pedantic = "warn"
+# strict
+or_fun_call = "warn"
+must_use_unit = "warn"
+ignored_unit_patterns = "warn"
+let_underscore_must_use = "warn"
+map_unwrap_or = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+shadow_same = "warn"
+shadow_reuse = "warn"
+shadow_unrelated = "warn"
+# relaxed
+similar_names = { level = "allow", priority = 1 }
+too_many_lines = { level = "allow", priority = 1 }
+wildcard_imports = { level = "allow", priority = 1 }
+missing_errors_doc = { level = "allow", priority = 1 }
+semicolon_if_nothing_returned = { level = "allow", priority = 1 }
+```
+
+- Lint configuration must remain identical across all crates; when changing it, update every crate's `Cargo.toml` in the same change.
+- Do not relax, add, or remove entries workaround-wise to make code pass; code must satisfy these lints as written.
+- Do not override lints through a `clippy.toml` file, `#![allow(..)]` / `#[allow(..)]` attributes, `#[expect(..)]`, or any other in-file or configuration-level suppression to make code pass; per-crate `Cargo.toml` lint configuration is the only permitted place to set lint levels, and it must match the configuration above exactly.
+- The only exception is absolutely necessary third-party macros (e.g., Dioxus's `#[component]` attribute): when such a macro is required, it is acceptable to relax lint rules locally, at that particular place, for macro-related clippy issues only.
+
+### Validation
+
+- To check Rust code, use:
+  `cargo clippy --all-features --all-targets`
+- The code should compile successfully and have no warnings or errors.
+- Do not suppress or disable warnings to make the code pass.
+- To test Rust code, use:
+  `cargo test --all-features --all-targets`
+- Run clippy and tests with `--all-targets` so that the `./tests` directory, examples, and benches are compiled and linted as well.
+- To get the Rust test coverage report, use:
+  `cargo tarpaulin --all-features --engine llvm -o Lcov`
+- The coverage report is written to `lcov.info`.
+- Do not consider the task complete until the implementation passes the relevant checks.
+- Do not weaken or bypass any validation to make the implementation pass.
+
+### Finalization
+
+- The final step is always to format the code with:
+  `cargo fmt`
+- Do not make code changes after the final `cargo fmt` step.
+- Do not reformat unrelated files merely to satisfy formatting.
+- Before finishing, verify that only files relevant to the task were changed.
+- Verify that no unintended public behavior, configuration, API, serialization format, module boundary, or project setting was modified.
+- The resulting code must be formatted, warning-free, panic-free, resource-safe, and fully tested.
