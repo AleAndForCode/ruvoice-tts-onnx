@@ -1,0 +1,112 @@
+name: Docker images
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  LOCAL_IMAGE: ruvoice-onnx:int8
+
+jobs:
+  build:
+    name: Build and test (${{ matrix.arch }})
+    if: ${{ !github.event.deleted }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      IMAGE_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+        env:
+          GIT_LFS_SKIP_SMUDGE: '1'
+
+      - name: Fetch model bundles
+        run: git lfs pull --include='models/*-common.tar.gz,models/*-int8.tar.gz' --exclude=''
+
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877
+
+      - name: Build and load Docker image
+        run: |
+          archive=$(nix build path:.#ruvoice-tts-docker --no-update-lock-file \
+            --no-link --print-out-paths --print-build-logs)
+          docker load --input "$archive"
+          cp "$archive" "$RUNNER_TEMP/ruvoice-tts-$IMAGE_ARCH.tar.gz"
+
+      - name: Smoke-test speech synthesis
+        run: |
+          platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$LOCAL_IMAGE")
+          test "$platform" = "linux/$IMAGE_ARCH"
+
+          smoke_dir=$(mktemp -d "$RUNNER_TEMP/ruvoice-smoke.XXXXXX")
+          printf '%s\n' 'Привет, мир!' |
+            docker run --rm -i --network none --user "$(id -u):$(id -g)" \
+              --volume "$smoke_dir:/out" "$LOCAL_IMAGE" --output /out/smoke.wav
+          wav="$smoke_dir/smoke.wav"
+          test "$(stat -c %s "$wav")" -gt 44
+          format=$(file --brief "$wav")
+          printf '%s\n' "$format"
+          [[ $format == *'WAVE audio, Microsoft PCM, 16 bit, mono 48000 Hz'* ]]
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ruvoice-tts-${{ matrix.arch }}
+          path: ${{ runner.temp }}/ruvoice-tts-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+          overwrite: true
+
+  publish:
+    name: Publish multi-platform image
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      packages: write
+    concurrency:
+      group: publish-docker-${{ github.ref }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: ruvoice-tts-*
+          path: images
+
+      - name: Push images and publish version tag
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          version="$image:$GITHUB_REF_NAME"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+
+          for arch in amd64 arm64; do
+            archive="images/ruvoice-tts-$arch/ruvoice-tts-$arch.tar.gz"
+            docker load --input "$archive"
+            docker tag "$LOCAL_IMAGE" "$version-$arch"
+            docker image rm "$LOCAL_IMAGE"
+            docker push "$version-$arch"
+          done
+
+          docker buildx imagetools create --tag "$version" "$version-amd64" "$version-arm64"
+          docker buildx imagetools inspect --raw "$version" |
+            jq -e '[.manifests[].platform | "\(.os)/\(.architecture)"] | sort == ["linux/amd64", "linux/arm64"]'
